@@ -1,0 +1,65 @@
+name: Build APK
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the project
+        run: |
+          zip=$(ls *.zip | head -n1)
+          echo "using $zip"
+          unzip -q "$zip" -d proj
+
+      - name: Fix the unity-ads module version
+        run: |
+          f=proj/modules/unity-ads/android/build.gradle
+          grep -q '^version ' "$f" || sed -i '1i group = "expo.modules.unityads"\nversion = "1.0.0"\n' "$f"
+          head -3 "$f"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: proj/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install dependencies
+        working-directory: proj
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate the Android project
+        working-directory: proj
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Install the SDK pieces this project pins
+        run: |
+          sdk="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$sdk" ] || sdk=$(command -v sdkmanager)
+          yes | "$sdk" --licenses > /dev/null || true
+          "$sdk" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+
+      - name: Build the release APK
+        working-directory: proj/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: noqati-release-apk
+          path: proj/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
